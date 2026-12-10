@@ -1,4 +1,4 @@
-# Variable definitions for Redis GCE Terraform deployment
+# Variable definitions for Redis + Self-Hosted ntfy GCE Terraform deployment
 
 variable "project_id" {
   description = "The GCP Project ID where resources will be deployed."
@@ -42,7 +42,7 @@ variable "network_name" {
 }
 
 variable "allowed_ingress_cidrs" {
-  description = "List of internal IPv4 CIDR blocks allowed to access Redis on port 6379."
+  description = "List of internal IPv4 CIDR blocks allowed to access internal services (Redis 6379, ntfy 8080)."
   type        = list(string)
   default     = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 }
@@ -62,4 +62,23 @@ variable "redis_maxmemory_mb" {
 variable "alert_email_address" {
   description = "Email address to receive alerts when GCE RAM usage exceeds 80%."
   type        = string
+}
+
+# Self-Hosted ntfy Push Notification Server Settings
+variable "enable_ntfy" {
+  description = "Enable self-hosted ntfy server with Caddy automatic HTTPS on this GCE VM."
+  type        = bool
+  default     = true
+}
+
+variable "ntfy_domain" {
+  description = "Optional custom domain for ntfy (e.g., ntfy.arqzin.com). Leave empty to automatically use <external-ip>.sslip.io for zero-DNS Let's Encrypt HTTPS (required for iOS)."
+  type        = string
+  default     = ""
+}
+
+variable "ntfy_port" {
+  description = "Internal HTTP port where ntfy listens behind Caddy (and reachable internally via VPC from Cloud Run)."
+  type        = number
+  default     = 8080
 }
