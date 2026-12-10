@@ -35,6 +35,23 @@ output "ntfy_internal_url" {
   value       = var.enable_ntfy ? "http://${google_compute_address.redis_static_internal_ip.address}:${var.ntfy_port}" : null
 }
 
+output "ntfy_admin_user" {
+  description = "Admin username provisioned automatically on the self-hosted ntfy server."
+  value       = var.enable_ntfy ? var.ntfy_admin_user : null
+}
+
+output "ntfy_admin_password" {
+  description = "Admin password provisioned automatically for logging into the iPhone/Android ntfy app (view with `terraform output -raw ntfy_admin_password`)."
+  value       = var.enable_ntfy ? local.ntfy_admin_password : null
+  sensitive   = true
+}
+
+output "ntfy_access_token" {
+  description = "Access token (NTFY_ACCESS_TOKEN) provisioned automatically for Cloud Run backend (view with `terraform output -raw ntfy_access_token`)."
+  value       = var.enable_ntfy ? local.ntfy_access_token : null
+  sensitive   = true
+}
+
 output "alert_policy_id" {
   description = "Google Cloud Monitoring Alert Policy ID."
   value       = google_monitoring_alert_policy.memory_high_alert.id
