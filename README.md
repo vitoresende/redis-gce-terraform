@@ -140,21 +140,35 @@ Esta mesma VM também hospeda o servidor **ntfy** nativo + **Caddy** (HTTPS auto
   * Configurado com `upstream-base-url: "https://ntfy.sh"` (enviando o sinal de wake APNs a partir do IP dedicado da VM, garantindo push instantâneo no iOS).
 * **Segurança (`deny-all`)**: bloqueado por padrão (`auth-default-access: "deny-all"`), exigindo usuário/senha no app do celular e `Bearer tk_...` no backend.
 
-### Instalando na VM já existente (Zero Downtime para o Redis)
+### Instalação 100% Automática (Sem SSH!)
 
-1. Aplique o Terraform para reservar o IP externo estático e liberar as portas de firewall (`80`, `443` e `8080` interna):
+Tudo (instalação do `ntfy` + `Caddy`, HTTPS via Let's Encrypt, criação do usuário admin `arqzin` e geração do `NTFY_ACCESS_TOKEN`) é provisionado automaticamente pelo Terraform via `metadata_startup_script`:
+
+1. Atualize os providers e aplique o Terraform (atualiza a VM in-place com o novo script, IP externo estático e regras de firewall):
    ```bash
-   terraform plan
+   terraform init -upgrade
    terraform apply
    ```
-2. Copie e execute o script de instalação diretamente na VM em execução (não reinicia o Redis):
+2. **Reinicie a VM uma única vez** para que o GCE execute o `metadata_startup_script` atualizado (pelo Console do GCP clicando em **Reiniciar / Reset** na VM, ou via CLI — o Redis é cache e o backend usa fallback L1 em memória durante os ~20 segundos de reboot):
    ```bash
-   gcloud compute scp scripts/install_ntfy.sh redis-instance:/tmp/install_ntfy.sh --zone=<SUA_ZONA>
-   gcloud compute ssh redis-instance --zone=<SUA_ZONA> --command="sudo bash /tmp/install_ntfy.sh"
+   gcloud compute instances reset redis-instance --zone=<SUA_ZONA>
    ```
-3. Ao finalizar, o script exibirá exatamente os valores prontos para:
-   * Atualizar o secret `dotenv-backend-prod` no GCP Secret Manager (`NTFY_SERVER_URL`, `NTFY_TOPIC`, `NTFY_ACCESS_TOKEN`).
-   * Configurar o servidor, usuário/senha e tópico no app **ntfy** do iPhone.
+3. Aguarde ~1 minuto para o boot finalizar e leia os valores direto pelo `terraform output` (sem precisar conectar via SSH):
+   ```bash
+   terraform output ntfy_public_url
+   terraform output ntfy_internal_url
+   terraform output ntfy_admin_user
+   terraform output -raw ntfy_admin_password
+   terraform output -raw ntfy_access_token
+   ```
+4. Configure os valores obtidos:
+   * **GCP Secret Manager (`dotenv-backend-prod`)**:
+     * `NTFY_SERVER_URL` = valor de `ntfy_internal_url` (ou `ntfy_public_url`)
+     * `NTFY_TOPIC` = `arqzin-alerts-62b81cdb8dd1fc1efd6ee436`
+     * `NTFY_ACCESS_TOKEN` = valor de `ntfy_access_token`
+   * **App ntfy no iPhone**: conecte em `ntfy_public_url` usando `ntfy_admin_user` + `ntfy_admin_password` e inscreva-se no tópico.
+
+*(Opcional: caso queira instalar sem reiniciar a VM, o script manual `scripts/install_ntfy.sh` também permanece disponível).*
 
 ---
 

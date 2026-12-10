@@ -1,7 +1,23 @@
 # Main Infrastructure Definition: Service Account, Firewall, Static IPs, and GCE Instance (Redis + Self-Hosted ntfy)
 
+# Auto-generated credentials for zero-SSH self-hosted ntfy provisioning
+resource "random_password" "ntfy_admin_password" {
+  length  = 20
+  special = false
+}
+
+resource "random_string" "ntfy_access_token_suffix" {
+  length  = 29
+  lower   = true
+  numeric = true
+  upper   = false
+  special = false
+}
+
 locals {
   ntfy_effective_domain = var.ntfy_domain != "" ? var.ntfy_domain : "${replace(google_compute_address.redis_static_external_ip.address, ".", "-")}.sslip.io"
+  ntfy_admin_password   = var.ntfy_admin_password != "" ? var.ntfy_admin_password : random_password.ntfy_admin_password.result
+  ntfy_access_token     = "tk_${random_string.ntfy_access_token_suffix.result}"
 }
 
 # 1. Service Account for the GCE Instance with Cloud Monitoring/Logging Permissions
@@ -119,7 +135,7 @@ resource "google_compute_instance" "redis_vm" {
     #!/bin/bash
     set -euo pipefail
 
-    # Update system packages and install Redis
+    # Update system packages and ensure Redis is installed
     apt-get update -y
     apt-get install -y curl gnupg lsb-release apt-transport-https redis-server
 
@@ -153,21 +169,24 @@ resource "google_compute_instance" "redis_vm" {
     # Restart Redis Service to apply configuration
     systemctl restart redis-server
 
-    # Install & Configure Self-Hosted ntfy + Caddy HTTPS Reverse Proxy (if enabled)
+    # Install & Configure Self-Hosted ntfy + Caddy HTTPS Reverse Proxy (Zero-SSH, fully idempotent)
     if [ "${var.enable_ntfy}" = "true" ]; then
-      mkdir -p /etc/apt/keyrings
-      curl -fsSL -o /etc/apt/keyrings/ntfy.gpg https://archive.ntfy.sh/apt/keyring.gpg
-      echo "deb [signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" > /etc/apt/sources.list.d/ntfy.list
+      if ! command -v ntfy >/dev/null 2>&1 || ! command -v caddy >/dev/null 2>&1; then
+        mkdir -p /etc/apt/keyrings
+        curl -fsSL -o /etc/apt/keyrings/ntfy.gpg https://archive.ntfy.sh/apt/keyring.gpg
+        echo "deb [signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" > /etc/apt/sources.list.d/ntfy.list
 
-      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
 
-      apt-get update -y
-      apt-get install -y ntfy caddy
+        apt-get update -y
+        apt-get install -y ntfy caddy
+      fi
 
       mkdir -p /var/cache/ntfy /var/lib/ntfy
       chown -R ntfy:ntfy /var/cache/ntfy /var/lib/ntfy
 
+      # 1. Write base server.yml before provisioning user so ntfy CLI points to /var/lib/ntfy/user.db
       cat <<NTFYEOF > /etc/ntfy/server.yml
 base-url: "https://${local.ntfy_effective_domain}"
 listen-http: ":${var.ntfy_port}"
@@ -179,6 +198,30 @@ auth-file: "/var/lib/ntfy/user.db"
 auth-default-access: "deny-all"
 enable-login: true
 NTFYEOF
+
+      # 2. Provision or update admin user non-interactively
+      if ! ntfy user list 2>/dev/null | grep -q "^user ${var.ntfy_admin_user} "; then
+        NTFY_PASSWORD="${local.ntfy_admin_password}" ntfy user add --role=admin "${var.ntfy_admin_user}"
+      else
+        NTFY_PASSWORD="${local.ntfy_admin_password}" ntfy user change-pass "${var.ntfy_admin_user}"
+      fi
+
+      # 3. Add declarative access token to server.yml so backend token matches Terraform output
+      cat <<NTFYEOF > /etc/ntfy/server.yml
+base-url: "https://${local.ntfy_effective_domain}"
+listen-http: ":${var.ntfy_port}"
+upstream-base-url: "https://ntfy.sh"
+behind-proxy: true
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "24h"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+enable-login: true
+auth-tokens:
+  - "${var.ntfy_admin_user}:${local.ntfy_access_token}:arqzin-backend-prod"
+NTFYEOF
+
+      chown -R ntfy:ntfy /var/cache/ntfy /var/lib/ntfy
 
       cat <<CADDYEOF > /etc/caddy/Caddyfile
 ${local.ntfy_effective_domain} {
@@ -194,9 +237,11 @@ CADDYEOF
       systemctl restart ntfy caddy
     fi
 
-    # Install Google Cloud Ops Agent for System and Redis Monitoring
-    curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
-    bash add-google-cloud-ops-agent-repo.sh --also-install
+    # Install Google Cloud Ops Agent if not already present
+    if ! command -v google_cloud_ops_agent_diagnostics >/dev/null 2>&1 && [ ! -d /etc/google-cloud-ops-agent ]; then
+      curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
+      bash add-google-cloud-ops-agent-repo.sh --also-install
+    fi
 
     # Configure Google Cloud Ops Agent to ingest Redis metrics & logs
     cat <<OPSEOF > /etc/google-cloud-ops-agent/config.yaml

@@ -82,3 +82,16 @@ variable "ntfy_port" {
   type        = number
   default     = 8080
 }
+
+variable "ntfy_admin_user" {
+  description = "Admin username automatically created for the self-hosted ntfy server."
+  type        = string
+  default     = "arqzin"
+}
+
+variable "ntfy_admin_password" {
+  description = "Optional admin password for ntfy. Leave empty to auto-generate a secure password via Terraform (accessible via `terraform output -raw ntfy_admin_password`)."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
