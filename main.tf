@@ -137,7 +137,7 @@ resource "google_compute_instance" "redis_vm" {
 
     # Update system packages and ensure Redis is installed
     apt-get update -y
-    apt-get install -y curl gnupg lsb-release apt-transport-https redis-server
+    apt-get install -y curl gnupg lsb-release apt-transport-https apache2-utils redis-server
 
     # Configure Redis for Production & Auto-Eviction Best Practices
     REDIS_CONF="/etc/redis/redis.conf"
@@ -169,7 +169,7 @@ resource "google_compute_instance" "redis_vm" {
     # Restart Redis Service to apply configuration
     systemctl restart redis-server
 
-    # Install & Configure Self-Hosted ntfy + Caddy HTTPS Reverse Proxy (Zero-SSH, fully idempotent)
+    # Install & Configure Self-Hosted ntfy + Caddy HTTPS Reverse Proxy (Zero-SSH, fully declarative & idempotent)
     if [ "${var.enable_ntfy}" = "true" ]; then
       if ! command -v ntfy >/dev/null 2>&1 || ! command -v caddy >/dev/null 2>&1; then
         mkdir -p /etc/apt/keyrings
@@ -183,10 +183,16 @@ resource "google_compute_instance" "redis_vm" {
         apt-get install -y ntfy caddy
       fi
 
+      systemctl stop ntfy || true
       mkdir -p /var/cache/ntfy /var/lib/ntfy
-      chown -R ntfy:ntfy /var/cache/ntfy /var/lib/ntfy
 
-      # 1. Write base server.yml and start ntfy once to initialize /var/lib/ntfy/user.db
+      # Reset user.db cleanly so declarative auth-users & auth-tokens are the single source of truth
+      rm -f /var/lib/ntfy/user.db /var/lib/ntfy/user.db-shm /var/lib/ntfy/user.db-wal
+
+      # Generate bcrypt hash ($2a$10$...) non-interactively for declarative auth-users
+      NTFY_USER_HASH=$(htpasswd -bnBC 10 "" "${local.ntfy_admin_password}" | tr -d ':\n' | sed 's/^\$2y\$/$2a$/')
+
+      # Write declarative server.yml with auth-users declared BEFORE auth-tokens
       cat <<NTFYEOF > /etc/ntfy/server.yml
 base-url: "https://${local.ntfy_effective_domain}"
 listen-http: ":${var.ntfy_port}"
@@ -197,33 +203,8 @@ cache-duration: "24h"
 auth-file: "/var/lib/ntfy/user.db"
 auth-default-access: "deny-all"
 enable-login: true
-NTFYEOF
-
-      systemctl enable ntfy
-      systemctl restart ntfy
-      for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-        [ -f /var/lib/ntfy/user.db ] && break
-        sleep 1
-      done
-
-      # 2. Provision or update admin user non-interactively
-      if ! ntfy user list 2>/dev/null | grep -q "^user ${var.ntfy_admin_user} "; then
-        NTFY_PASSWORD="${local.ntfy_admin_password}" ntfy user add --role=admin "${var.ntfy_admin_user}"
-      else
-        NTFY_PASSWORD="${local.ntfy_admin_password}" ntfy user change-pass "${var.ntfy_admin_user}"
-      fi
-
-      # 3. Add declarative access token to server.yml so backend token matches Terraform output
-      cat <<NTFYEOF > /etc/ntfy/server.yml
-base-url: "https://${local.ntfy_effective_domain}"
-listen-http: ":${var.ntfy_port}"
-upstream-base-url: "https://ntfy.sh"
-behind-proxy: true
-cache-file: "/var/cache/ntfy/cache.db"
-cache-duration: "24h"
-auth-file: "/var/lib/ntfy/user.db"
-auth-default-access: "deny-all"
-enable-login: true
+auth-users:
+  - "${var.ntfy_admin_user}:$NTFY_USER_HASH:admin"
 auth-tokens:
   - "${var.ntfy_admin_user}:${local.ntfy_access_token}:arqzin-backend-prod"
 NTFYEOF
@@ -242,6 +223,12 @@ CADDYEOF
 
       systemctl enable ntfy caddy
       systemctl restart ntfy caddy
+
+      sleep 2
+      if ! curl -fsS "http://127.0.0.1:${var.ntfy_port}/v1/health"; then
+        journalctl -u ntfy -n 30 --no-pager || true
+        exit 1
+      fi
     fi
 
     # Install Google Cloud Ops Agent if not already present
