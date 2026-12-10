@@ -186,7 +186,7 @@ resource "google_compute_instance" "redis_vm" {
       mkdir -p /var/cache/ntfy /var/lib/ntfy
       chown -R ntfy:ntfy /var/cache/ntfy /var/lib/ntfy
 
-      # 1. Write base server.yml before provisioning user so ntfy CLI points to /var/lib/ntfy/user.db
+      # 1. Write base server.yml and start ntfy once to initialize /var/lib/ntfy/user.db
       cat <<NTFYEOF > /etc/ntfy/server.yml
 base-url: "https://${local.ntfy_effective_domain}"
 listen-http: ":${var.ntfy_port}"
@@ -198,6 +198,13 @@ auth-file: "/var/lib/ntfy/user.db"
 auth-default-access: "deny-all"
 enable-login: true
 NTFYEOF
+
+      systemctl enable ntfy
+      systemctl restart ntfy
+      for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        [ -f /var/lib/ntfy/user.db ] && break
+        sleep 1
+      done
 
       # 2. Provision or update admin user non-interactively
       if ! ntfy user list 2>/dev/null | grep -q "^user ${var.ntfy_admin_user} "; then

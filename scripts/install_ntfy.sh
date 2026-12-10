@@ -90,7 +90,10 @@ echo "==> [5/6] Iniciando serviços ntfy e Caddy..."
 systemctl enable ntfy caddy
 systemctl restart ntfy caddy
 
-sleep 2
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  [ -f /var/lib/ntfy/user.db ] && break
+  sleep 1
+done
 
 echo "==> [6/6] Criando usuário admin e Access Token..."
 GENERATED_PASS=""
