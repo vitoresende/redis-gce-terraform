@@ -6,8 +6,13 @@ output "instance_name" {
 }
 
 output "redis_internal_ip" {
-  description = "Static internal IPv4 address reserved for Redis (Fixed forever, 100% Free)."
+  description = "Static internal IPv4 address reserved for Redis & internal VPC ntfy (Fixed forever, 100% Free)."
   value       = google_compute_address.redis_static_internal_ip.address
+}
+
+output "vm_external_ip" {
+  description = "Static external IPv4 address reserved for the GCE instance."
+  value       = google_compute_address.redis_static_external_ip.address
 }
 
 output "redis_port" {
@@ -18,6 +23,16 @@ output "redis_port" {
 output "redis_maxmemory_mb" {
   description = "Configured Redis MaxMemory limit in MB."
   value       = var.redis_maxmemory_mb
+}
+
+output "ntfy_public_url" {
+  description = "Public HTTPS URL for the ntfy iOS/Android mobile app (automatic Let's Encrypt via Caddy)."
+  value       = var.enable_ntfy ? "https://${local.ntfy_effective_domain}" : null
+}
+
+output "ntfy_internal_url" {
+  description = "Private VPC URL for Cloud Run backend NTFY_SERVER_URL (zero internet hop, private VPC egress)."
+  value       = var.enable_ntfy ? "http://${google_compute_address.redis_static_internal_ip.address}:${var.ntfy_port}" : null
 }
 
 output "alert_policy_id" {

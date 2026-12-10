@@ -130,6 +130,34 @@ Navigate to **Google Cloud Console > Monitoring > Alerting**. You will see the p
 
 ---
 
+## 🔔 Self-Hosted `ntfy` (Push Notifications para iOS & Android)
+
+Esta mesma VM também hospeda o servidor **ntfy** nativo + **Caddy** (HTTPS automático via Let's Encrypt) consumindo apenas ~30–40 MB de RAM:
+
+* **Sem limite de IP compartilhado do Cloud Run**: o backend publica diretamente na sua VM via VPC privada (`http://<redis_internal_ip>:8080`) ou HTTPS público (`https://<external-ip>.sslip.io`).
+* **Compatível com iPhone (iOS)**:
+  * Utiliza `<ip-externo-com-hifens>.sslip.io` (ou um domínio próprio em `ntfy_domain`) para emitir automaticamente um certificado HTTPS confiável pela Apple via Caddy/Let's Encrypt — sem precisar configurar DNS.
+  * Configurado com `upstream-base-url: "https://ntfy.sh"` (enviando o sinal de wake APNs a partir do IP dedicado da VM, garantindo push instantâneo no iOS).
+* **Segurança (`deny-all`)**: bloqueado por padrão (`auth-default-access: "deny-all"`), exigindo usuário/senha no app do celular e `Bearer tk_...` no backend.
+
+### Instalando na VM já existente (Zero Downtime para o Redis)
+
+1. Aplique o Terraform para reservar o IP externo estático e liberar as portas de firewall (`80`, `443` e `8080` interna):
+   ```bash
+   terraform plan
+   terraform apply
+   ```
+2. Copie e execute o script de instalação diretamente na VM em execução (não reinicia o Redis):
+   ```bash
+   gcloud compute scp scripts/install_ntfy.sh redis-instance:/tmp/install_ntfy.sh --zone=<SUA_ZONA>
+   gcloud compute ssh redis-instance --zone=<SUA_ZONA> --command="sudo bash /tmp/install_ntfy.sh"
+   ```
+3. Ao finalizar, o script exibirá exatamente os valores prontos para:
+   * Atualizar o secret `dotenv-backend-prod` no GCP Secret Manager (`NTFY_SERVER_URL`, `NTFY_TOPIC`, `NTFY_ACCESS_TOKEN`).
+   * Configurar o servidor, usuário/senha e tópico no app **ntfy** do iPhone.
+
+---
+
 ## 🧹 Teardown / Cleanup
 
 To destroy all created GCP resources (VM, Firewall, Service Account, and Alert Policy):

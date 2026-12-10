@@ -11,3 +11,8 @@ network_name        = "default"
 redis_password      = "ChangeMeToASecurePassword123!"
 redis_maxmemory_mb  = 550
 alert_email_address = "admin@example.com"
+
+# Self-Hosted ntfy Settings
+enable_ntfy = true
+ntfy_domain = "" # Leave empty to use automatic <external-ip>.sslip.io HTTPS (or set e.g. "ntfy.arqzin.com")
+ntfy_port   = 8080

@@ -1,4 +1,8 @@
-# Main Infrastructure Definition: Service Account, Firewall, and GCE Instance
+# Main Infrastructure Definition: Service Account, Firewall, Static IPs, and GCE Instance (Redis + Self-Hosted ntfy)
+
+locals {
+  ntfy_effective_domain = var.ntfy_domain != "" ? var.ntfy_domain : "${replace(google_compute_address.redis_static_external_ip.address, ".", "-")}.sslip.io"
+}
 
 # 1. Service Account for the GCE Instance with Cloud Monitoring/Logging Permissions
 resource "google_service_account" "redis_sa" {
@@ -18,7 +22,8 @@ resource "google_project_iam_member" "logging_writer" {
   member  = "serviceAccount:${google_service_account.redis_sa.email}"
 }
 
-# 2. Firewall Rule to Allow Ingress Traffic on Redis Port 6379 from Internal VPC
+# 2. Firewall Rules
+# 2a. Allow Ingress Traffic on Redis Port 6379 from Internal VPC
 resource "google_compute_firewall" "allow_redis_internal" {
   name    = "allow-redis-internal-${var.instance_name}"
   network = var.network_name
@@ -33,11 +38,51 @@ resource "google_compute_firewall" "allow_redis_internal" {
   description   = "Allow internal VPC traffic to Redis port 6379"
 }
 
-# 3. Static Reserved Internal IPv4 Address for Redis (100% Free & Fixed Forever)
+# 2b. Allow Internal VPC Traffic to Self-Hosted ntfy Port (Cloud Run -> GCE Private Publishing)
+resource "google_compute_firewall" "allow_ntfy_internal" {
+  count   = var.enable_ntfy ? 1 : 0
+  name    = "allow-ntfy-internal-${var.instance_name}"
+  network = var.network_name
+
+  allow {
+    protocol = "tcp"
+    ports    = [tostring(var.ntfy_port)]
+  }
+
+  source_ranges = var.allowed_ingress_cidrs
+  target_tags   = ["redis-server"]
+  description   = "Allow internal VPC traffic (Cloud Run Direct VPC Egress) to ntfy HTTP port"
+}
+
+# 2c. Allow Public HTTP/HTTPS (80/443) for Caddy Let's Encrypt TLS & iOS/Android ntfy App
+resource "google_compute_firewall" "allow_ntfy_https_external" {
+  count   = var.enable_ntfy ? 1 : 0
+  name    = "allow-ntfy-https-${var.instance_name}"
+  network = var.network_name
+
+  allow {
+    protocol = "tcp"
+    ports    = ["80", "443"]
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["redis-server"]
+  description   = "Allow public HTTP/HTTPS traffic for Caddy automatic TLS and ntfy mobile app"
+}
+
+# 3. Static Reserved IPv4 Addresses
+# 3a. Static Internal IPv4 Address for Redis & ntfy Internal VPC Access (100% Free & Fixed Forever)
 resource "google_compute_address" "redis_static_internal_ip" {
   name         = "${var.instance_name}-static-ip"
   subnetwork   = var.network_name
   address_type = "INTERNAL"
+  region       = var.region
+}
+
+# 3b. Static External IPv4 Address so sslip.io HTTPS domain never changes across VM restarts
+resource "google_compute_address" "redis_static_external_ip" {
+  name         = "${var.instance_name}-static-external-ip"
+  address_type = "EXTERNAL"
   region       = var.region
 }
 
@@ -61,7 +106,7 @@ resource "google_compute_instance" "redis_vm" {
     subnetwork = var.network_name
     network_ip = google_compute_address.redis_static_internal_ip.address
     access_config {
-      # Allocate ephemeral external IP for initial SSH/setup package downloads
+      nat_ip = google_compute_address.redis_static_external_ip.address
     }
   }
 
@@ -76,7 +121,7 @@ resource "google_compute_instance" "redis_vm" {
 
     # Update system packages and install Redis
     apt-get update -y
-    apt-get install -y curl gnupg lsb-release redis-server
+    apt-get install -y curl gnupg lsb-release apt-transport-https redis-server
 
     # Configure Redis for Production & Auto-Eviction Best Practices
     REDIS_CONF="/etc/redis/redis.conf"
@@ -107,6 +152,47 @@ resource "google_compute_instance" "redis_vm" {
 
     # Restart Redis Service to apply configuration
     systemctl restart redis-server
+
+    # Install & Configure Self-Hosted ntfy + Caddy HTTPS Reverse Proxy (if enabled)
+    if [ "${var.enable_ntfy}" = "true" ]; then
+      mkdir -p /etc/apt/keyrings
+      curl -fsSL -o /etc/apt/keyrings/ntfy.gpg https://archive.ntfy.sh/apt/keyring.gpg
+      echo "deb [signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" > /etc/apt/sources.list.d/ntfy.list
+
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+      curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+
+      apt-get update -y
+      apt-get install -y ntfy caddy
+
+      mkdir -p /var/cache/ntfy /var/lib/ntfy
+      chown -R ntfy:ntfy /var/cache/ntfy /var/lib/ntfy
+
+      cat <<NTFYEOF > /etc/ntfy/server.yml
+base-url: "https://${local.ntfy_effective_domain}"
+listen-http: ":${var.ntfy_port}"
+upstream-base-url: "https://ntfy.sh"
+behind-proxy: true
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "24h"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+enable-login: true
+NTFYEOF
+
+      cat <<CADDYEOF > /etc/caddy/Caddyfile
+${local.ntfy_effective_domain} {
+    reverse_proxy 127.0.0.1:${var.ntfy_port} {
+        flush_interval -1
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+CADDYEOF
+
+      systemctl enable ntfy caddy
+      systemctl restart ntfy caddy
+    fi
 
     # Install Google Cloud Ops Agent for System and Redis Monitoring
     curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
