@@ -134,6 +134,11 @@ resource "google_compute_instance" "redis_vm" {
   metadata_startup_script = <<-EOF
     #!/bin/bash
     set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+
+    # Auto-recover from interrupted dpkg/apt states (e.g., hard VM reset during package install)
+    dpkg --configure -a
+    apt-get install -f -y
 
     # Update system packages and ensure Redis is installed
     apt-get update -y
@@ -231,13 +236,14 @@ CADDYEOF
       fi
     fi
 
-    # Install Google Cloud Ops Agent if not already present
-    if ! command -v google_cloud_ops_agent_diagnostics >/dev/null 2>&1 && [ ! -d /etc/google-cloud-ops-agent ]; then
+    # Install Google Cloud Ops Agent if not properly installed
+    if ! dpkg -s google-cloud-ops-agent >/dev/null 2>&1; then
       curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
       bash add-google-cloud-ops-agent-repo.sh --also-install
     fi
 
     # Configure Google Cloud Ops Agent to ingest Redis metrics & logs
+    mkdir -p /etc/google-cloud-ops-agent
     cat <<OPSEOF > /etc/google-cloud-ops-agent/config.yaml
 logging:
   receivers:
@@ -259,7 +265,8 @@ metrics:
         receivers: [redis]
 OPSEOF
 
-    # Restart Ops Agent to activate monitoring telemetry
+    # Enable and restart Ops Agent to activate monitoring telemetry
+    systemctl enable google-cloud-ops-agent
     systemctl restart google-cloud-ops-agent
   EOF
 
