@@ -171,6 +171,14 @@ resource "google_compute_instance" "redis_vm" {
       echo "requirepass ${var.redis_password}" >> "$REDIS_CONF"
     fi
 
+    # Enable memory overcommit for Redis RDB background saves stability (recommended by Redis)
+    sysctl -w vm.overcommit_memory=1
+    if grep -q "^vm.overcommit_memory" /etc/sysctl.conf; then
+      sed -i 's/^vm.overcommit_memory.*/vm.overcommit_memory = 1/' /etc/sysctl.conf
+    else
+      echo "vm.overcommit_memory = 1" >> /etc/sysctl.conf
+    fi
+
     # Restart Redis Service to apply configuration
     systemctl restart redis-server
 
