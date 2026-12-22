@@ -6,15 +6,15 @@ variable "project_id" {
 }
 
 variable "region" {
-  description = "GCP Region for the GCE instance and networking (Free Tier eligible: us-east1)."
+  description = "GCP Region for the GCE instance and networking (Free Tier eligible: us-central1, us-west1, us-east1)."
   type        = string
-  default     = "us-east1"
+  default     = "us-central1"
 }
 
 variable "zone" {
-  description = "GCP Zone for the GCE instance (Free Tier eligible: us-east1-b)."
+  description = "GCP Zone for the GCE instance (Free Tier eligible: us-central1-a)."
   type        = string
-  default     = "us-east1-b"
+  default     = "us-central1-a"
 }
 
 variable "instance_name" {
